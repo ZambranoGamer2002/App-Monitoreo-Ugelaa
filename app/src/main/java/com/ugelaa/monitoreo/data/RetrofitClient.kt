@@ -2,9 +2,12 @@ package com.ugelaa.monitoreo.data
 
 import com.google.gson.GsonBuilder
 import com.ugelaa.monitoreo.model.Actualizacion
+import com.ugelaa.monitoreo.model.ApiSimpleResponse
+import com.ugelaa.monitoreo.model.IntercambiarFechasRequest
 import com.ugelaa.monitoreo.model.LoginRequest
 import com.ugelaa.monitoreo.model.LoginResponse
 import com.ugelaa.monitoreo.model.LugarVisita
+import com.ugelaa.monitoreo.model.ObservacionEstadoRequest
 import okhttp3.Interceptor
 import okhttp3.MultipartBody
 import okhttp3.OkHttpClient
@@ -64,6 +67,9 @@ interface ApiService {
         @Part("precision_gps") precisionGps: RequestBody,
         @Part("observacion") observacion: RequestBody,
         @Part("observacion_visita") observacionVisita: RequestBody,
+        @Part("conexion") conexion: RequestBody,
+        @Part("rango") rango: RequestBody,
+        @Part("destino") destino: RequestBody,
         @Part foto: MultipartBody.Part
     ): Response<Any>
 
@@ -83,6 +89,20 @@ interface ApiService {
         @Field("plan_id") planId: Int
     ): Response<Any>
 
+    @Headers("Accept: application/json", "Content-Type: application/json")
+    @POST("api/movil/actualizarFecha")
+    suspend fun actualizarFecha(
+        @Header("Authorization") token: String,
+        @Body request: IntercambiarFechasRequest
+    ): Response<ApiSimpleResponse>
+
+    @Headers("Accept: application/json", "Content-Type: application/json")
+    @POST("api/movil/actualizarObservacionEstado")
+    suspend fun actualizarObservacionEstado(
+        @Header("Authorization") token: String,
+        @Body request: ObservacionEstadoRequest
+    ): Response<ApiSimpleResponse>
+
     @Headers("Accept: application/json")
     @GET("api/actualizaciones")
     suspend fun verificarActualizacion(): Response<List<Actualizacion>>
@@ -92,7 +112,6 @@ interface ApiService {
     suspend fun getPerfil(
         @Header("Authorization") token: String
     ): Response<okhttp3.ResponseBody>
-
 }
 
 object RetrofitClient {
@@ -102,10 +121,10 @@ object RetrofitClient {
         .setLenient()
         .create()
 
-    // Cliente OkHttp que inyecta Accept: application/json automáticamente
     private val okHttpClient = OkHttpClient.Builder()
         .connectTimeout(30, TimeUnit.SECONDS)
         .readTimeout(30, TimeUnit.SECONDS)
+        .addInterceptor(ApiLoggerInterceptor())
         .addInterceptor(Interceptor { chain ->
             val request = chain.request().newBuilder()
                 .header("Accept", "application/json")

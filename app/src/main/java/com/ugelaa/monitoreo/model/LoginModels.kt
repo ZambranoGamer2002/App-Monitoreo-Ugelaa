@@ -17,7 +17,8 @@ data class Usuario(
     val id: Int,
     val dni: String?,
     val nombre_completo: String,
-    val nickname: String
+    val nickname: String,
+    val tipoUsuario_id: Int?
 )
 
 data class PerfilResponse(

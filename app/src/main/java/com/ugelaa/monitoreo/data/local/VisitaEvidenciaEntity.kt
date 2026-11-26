@@ -21,5 +21,8 @@ data class VisitaEvidenciaEntity(
     val precisionGps: String,
     val observacion: String,
     val observacionVisita: String,
-    val rutaFotoLocal: String
+    val rutaFotoLocal: String,
+    val conexion: String,
+    val rango: String,
+    val destino: String
 )

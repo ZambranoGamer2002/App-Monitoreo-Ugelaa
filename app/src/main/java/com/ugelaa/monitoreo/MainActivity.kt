@@ -1,10 +1,10 @@
 package com.ugelaa.monitoreo
 
-import android.app.Activity
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Bundle
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -20,6 +20,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.DialogProperties
 import androidx.navigation.NavController
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
@@ -31,10 +33,10 @@ import com.ugelaa.monitoreo.ui.theme.AsideFondo
 import com.ugelaa.monitoreo.ui.theme.AzulPrincipal
 import com.ugelaa.monitoreo.ui.theme.GrisTexto
 import com.ugelaa.monitoreo.ui.theme.MonitoreoUGELAATheme
-import com.ugelaa.monitoreo.ui.theme.home.HomeScreen
-import com.ugelaa.monitoreo.ui.theme.splash.SplashScreen
-import com.ugelaa.monitoreo.ui.theme.login.LoginScreen
 import com.ugelaa.monitoreo.ui.theme.home.CapturaScreen
+import com.ugelaa.monitoreo.ui.theme.home.HomeScreen
+import com.ugelaa.monitoreo.ui.theme.login.LoginScreen
+import com.ugelaa.monitoreo.ui.theme.splash.SplashScreen
 import com.ugelaa.monitoreo.utils.SessionManager
 import kotlinx.coroutines.launch
 
@@ -67,7 +69,6 @@ fun AppNavigation() {
 
     var startRoute by remember { mutableStateOf<String?>(null) }
 
-    // Pasamos navController y sessionManager al Guardián
     GuardianActualizaciones(navController = navController, sessionManager = sessionManager)
 
     LaunchedEffect(isLoggedIn) {
@@ -117,15 +118,16 @@ fun AppNavigation() {
 }
 
 // -------------------------------------------------------------------------
-// COMPONENTE: GUARDIÁN DE ACTUALIZACIONES
+// COMPONENTE: GUARDIÁN DE ACTUALIZACIONES (DESCARGA DIRECTA)
 // -------------------------------------------------------------------------
 @Composable
 fun GuardianActualizaciones(navController: NavController, sessionManager: SessionManager) {
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
     var mostrarDialogoBloqueo by remember { mutableStateOf(false) }
+    var versionServidorStr by remember { mutableStateOf("") }
+    var urlDescargaStr by remember { mutableStateOf("") }
 
-    // Obtener la versión instalada de la app como texto (Ej: "1.0.1")
     val versionInstaladaStr = try {
         context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "1.0"
     } catch (e: PackageManager.NameNotFoundException) {
@@ -138,74 +140,114 @@ fun GuardianActualizaciones(navController: NavController, sessionManager: Sessio
             if (response.isSuccessful && response.body() != null) {
                 val listaActualizaciones = response.body()!!
 
-                // Buscar la última versión en la base de datos que tenga estado Activo
                 val actualizacionActiva = listaActualizaciones.lastOrNull {
-                    it.estado.equals("Activo", ignoreCase = true) || it.estado == "1"
-                }
+                    it.estado.equals("Activo", ignoreCase = true) ||
+                            it.estado == "1" ||
+                            it.estado == "1.0"
+                } ?: listaActualizaciones.lastOrNull()
 
                 if (actualizacionActiva != null) {
                     val versionServidor = actualizacionActiva.version_actual.trim()
+                    versionServidorStr = versionServidor
 
-                    // REGLA ESTRICTA: Si la versión no coincide, se cierra la sesión y se bloquea
+                    // Prioriza url_descarga enviada por Laravel asset('storage/...')
+                    urlDescargaStr = actualizacionActiva.url_descarga?.takeIf { it.isNotBlank() }
+                        ?: actualizacionActiva.url?.takeIf { it.isNotBlank() }
+                                ?: ""
+
                     if (versionServidor != versionInstaladaStr.trim()) {
-
-                        // 1. Limpiar sesión (Elimina token, DNI, datos)
                         coroutineScope.launch {
                             sessionManager.limpiarSesion()
                         }
 
-                        // 2. Expulsar al usuario hacia el Login
                         try {
                             navController.navigate("login_screen") {
                                 popUpTo(navController.graph.id) { inclusive = true }
                             }
                         } catch (e: Exception) {
-                            // Ignorar error si el navController aún no está listo
+                            // NavHost aún inicializando
                         }
 
-                        // 3. Levantar la pantalla de bloqueo
                         mostrarDialogoBloqueo = true
                     }
                 }
             }
         } catch (e: Exception) {
-            // Modo "Sin Conexión": Si no hay red, no bloqueamos la app
+            // Modo Sin Conexión: no bloqueamos la app
         }
     }
 
     if (mostrarDialogoBloqueo) {
         AlertDialog(
-            onDismissRequest = { /* Vacío para impedir que se cierre al tocar los bordes */ },
+            onDismissRequest = { /* Bloqueado intencionalmente */ },
             title = {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Filled.SystemUpdate, contentDescription = null, tint = AzulPrincipal)
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text("Actualización Requerida", fontWeight = FontWeight.Bold, color = AsideFondo)
+                    Icon(
+                        imageVector = Icons.Filled.SystemUpdate,
+                        contentDescription = null,
+                        tint = AzulPrincipal,
+                        modifier = Modifier.size(26.dp)
+                    )
+                    Spacer(modifier = Modifier.width(10.dp))
+                    Text(
+                        text = "Actualización Requerida",
+                        fontWeight = FontWeight.ExtraBold,
+                        color = AsideFondo,
+                        fontSize = 20.sp
+                    )
                 }
             },
             text = {
                 Text(
-                    "Tu versión actual ($versionInstaladaStr) está obsoleta. Por motivos de seguridad, tu sesión ha sido cerrada.\n\nPor favor, ingresa al portal web para descargar la nueva actualización y poder continuar.",
-                    color = GrisTexto
+                    text = "Existe una nueva versión de SIMOPLAN (${versionServidorStr.ifEmpty { "disponible" }}) disponible. Debes actualizar la aplicación para continuar trabajando sin errores.",
+                    color = GrisTexto,
+                    fontSize = 15.sp,
+                    lineHeight = 22.sp
                 )
             },
             confirmButton = {
                 Button(
                     onClick = {
-                        // Mandar al usuario al enlace indicado
-                        val intent = Intent(Intent.ACTION_VIEW, Uri.parse("https://simoplan.ugelaa.gob.pe/login"))
-                        context.startActivity(intent)
+                        if (urlDescargaStr.isBlank()) {
+                            Toast.makeText(
+                                context,
+                                "Error: El servidor no envió el enlace de descarga.",
+                                Toast.LENGTH_LONG
+                            ).show()
+                        } else {
+                            val urlCompleta = when {
+                                urlDescargaStr.startsWith("http") -> urlDescargaStr
+                                urlDescargaStr.startsWith("storage/") -> "https://simoplan.ugelaa.gob.pe/$urlDescargaStr"
+                                else -> "https://simoplan.ugelaa.gob.pe/storage/$urlDescargaStr"
+                            }
+
+                            try {
+                                val intent = Intent(Intent.ACTION_VIEW, Uri.parse(urlCompleta))
+                                context.startActivity(intent)
+                            } catch (e: Exception) {
+                                Toast.makeText(
+                                    context,
+                                    "No se pudo abrir el enlace de descarga.",
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            }
+                        }
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = AzulPrincipal),
+                    shape = RoundedCornerShape(12.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Text("IR AL PORTAL DE DESCARGA", color = Color.White, fontWeight = FontWeight.Bold)
+                    Text(
+                        text = "DESCARGAR AHORA",
+                        color = Color.White,
+                        fontWeight = FontWeight.Bold
+                    )
                 }
             },
             containerColor = Color.White,
-            shape = RoundedCornerShape(16.dp),
-            properties = androidx.compose.ui.window.DialogProperties(
-                dismissOnBackPress = false, // Impide cerrar con el botón "Atrás" del celular
+            shape = RoundedCornerShape(20.dp),
+            properties = DialogProperties(
+                dismissOnBackPress = false,
                 dismissOnClickOutside = false
             )
         )

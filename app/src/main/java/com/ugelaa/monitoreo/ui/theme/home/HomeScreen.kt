@@ -7,6 +7,7 @@ import android.content.pm.PackageManager
 import android.location.LocationManager
 import android.net.Uri
 import android.provider.Settings
+import android.widget.Toast
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
@@ -37,16 +38,17 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import com.ugelaa.monitoreo.data.ApiLogManager
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.navigation.NavController
 import androidx.work.Constraints
+import androidx.work.ExistingWorkPolicy
 import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
@@ -158,9 +160,6 @@ fun HomeScreen(navController: NavController, nombreUser: String, nicknameUser: S
                     }
 
                     Spacer(modifier = Modifier.weight(1f, fill = false))
-                    Spacer(modifier = Modifier.height(32.dp))
-
-                    Divider(color = Color.White.copy(alpha = 0.08f), modifier = Modifier.padding(horizontal = 20.dp))
                     Spacer(modifier = Modifier.height(16.dp))
 
                     DrawerItemModern(icon = Icons.Filled.ExitToApp, label = "Cerrar Sesión", isSelected = false) { mostrarDialogoCerrarSesion = true }
@@ -187,7 +186,9 @@ fun HomeScreen(navController: NavController, nombreUser: String, nicknameUser: S
                             when (pantalla) {
                                 "Inicio" -> PantallaInicio(nombreUser)
                                 "Visitas" -> PantallaVisitas(navController, tokenGuardado)
-                                "Historial" -> PantallaHistorialVisitas(tokenGuardado)
+
+                                "Historial" -> PantallaHistorialVisitas(navController, tokenGuardado)
+
                                 "Datos Personales" -> PantallaDatosPersonales(
                                     nombreUser = nombreUser,
                                     dniUser = dniGuardado.ifEmpty { "No registrado" },
@@ -253,81 +254,106 @@ fun PantallaVisitas(navController: NavController, token: String) {
     var isGpsEnabled by remember { mutableStateOf(checkGpsStatus(context)) }
     var isAutoTimeEnabled by remember { mutableStateOf(checkAutoTimeEnabled(context)) }
     var isAirplaneModeOn by remember { mutableStateOf(checkAirplaneMode(context)) }
+
+    val isOnline by observeConnectivityAsFlow(context).collectAsState(initial = true)
     val isSystemReady = isGpsEnabled && isAutoTimeEnabled && !isAirplaneModeOn
 
+    val actualizarPendientes = {
+        coroutineScope.launch(Dispatchers.IO) {
+            val pendientes = visitaDao.obtenerEvidenciasPendientes()
+            withContext(Dispatchers.Main) {
+                cantidadPendientesOffline = pendientes.size
+            }
+        }
+    }
+
     val cargarVisitas = {
-        coroutineScope.launch {
-            if (token.isNotEmpty()) {
-                isLoading = true
-                try {
-                    val response = RetrofitClient.apiService.getVisitas("Bearer $token")
-                    if (response.isSuccessful && response.body() != null) {
-                        var rawString = response.body()!!.string().trim()
+        if (isOnline && cantidadPendientesOffline == 0) {
+            coroutineScope.launch {
+                if (token.isNotEmpty()) {
+                    isLoading = true
+                    try {
+                        val response = RetrofitClient.apiService.getVisitas("Bearer $token")
+                        if (response.isSuccessful && response.body() != null) {
+                            var rawString = response.body()!!.string().trim()
 
-                        if (rawString.startsWith("\"") && rawString.endsWith("\"")) {
-                            rawString = try {
-                                gson.fromJson(rawString, String::class.java).trim()
-                            } catch (e: Exception) {
-                                rawString.substring(1, rawString.length - 1).replace("\\\"", "\"")
+                            if (rawString.startsWith("\"") && rawString.endsWith("\"")) {
+                                rawString = try {
+                                    gson.fromJson(rawString, String::class.java).trim()
+                                } catch (e: Exception) {
+                                    rawString.substring(1, rawString.length - 1).replace("\\\"", "\"")
+                                }
                             }
-                        }
 
-                        if (rawString.startsWith("[")) {
-                            val type = object : TypeToken<List<Visita>>() {}.type
-                            val listaApi: List<Visita> = gson.fromJson(rawString, type)
+                            if (rawString.startsWith("[")) {
+                                val type = object : TypeToken<List<Visita>>() {}.type
+                                val listaApi: List<Visita> = gson.fromJson(rawString, type)
 
-                            listaApi.forEach { plan ->
-                                val estadoLocal = sharedPrefEstados.getString("visita_${plan.id}", "")
-                                val estaFinalizadoLocal = estadoLocal == "FINALIZADA" || estadoLocal == "COMPLETADO"
+                                listaApi.forEach { plan ->
+                                    val estadoLocal = sharedPrefEstados.getString("visita_${plan.id}", "")
+                                    val estaFinalizadoLocal = estadoLocal == "FINALIZADO" || estadoLocal == "FINALIZADA" || estadoLocal == "COMPLETADO"
 
-                                if (estaFinalizadoLocal) {
-                                    try {
-                                        withContext(Dispatchers.IO) {
-                                            RetrofitClient.apiService.planFinalizado("Bearer $token", plan.id)
+                                    if (estaFinalizadoLocal) {
+                                        try {
+                                            withContext(Dispatchers.IO) {
+                                                RetrofitClient.apiService.planFinalizado("Bearer $token", plan.id)
+                                            }
+                                        } catch (e: Exception) {
+                                            e.printStackTrace()
                                         }
-                                    } catch (e: Exception) {
-                                        e.printStackTrace()
                                     }
                                 }
-                            }
 
-                            val evidenciasPendientes = visitaDao.obtenerEvidenciasPendientes()
-                            val idsPlanesConOffline = evidenciasPendientes.map { it.planId }.toSet()
+                                val evidenciasPendientes = visitaDao.obtenerEvidenciasPendientes()
+                                val idsPlanesConOffline = evidenciasPendientes.map { it.planId }.toSet()
 
-                            val jsonAntiguo = sharedPrefCache.getString("planes_offline", "[]")
-                            val typeAntiguo = object : TypeToken<List<Visita>>() {}.type
-                            val listaAntigua: List<Visita> = try { gson.fromJson(jsonAntiguo, typeAntiguo) ?: emptyList() } catch (e: Exception) { emptyList() }
+                                val jsonAntiguo = sharedPrefCache.getString("planes_offline", "[]")
+                                val typeAntiguo = object : TypeToken<List<Visita>>() {}.type
+                                val listaAntigua: List<Visita> = try { gson.fromJson(jsonAntiguo, typeAntiguo) ?: emptyList() } catch (e: Exception) { emptyList() }
 
-                            val planesRescatados = listaAntigua.filter { planAntiguo ->
-                                listaApi.none { it.id == planAntiguo.id } && idsPlanesConOffline.contains(planAntiguo.id.toString())
-                            }.map { planHuerfano ->
-                                val nombreActual = planHuerfano.nombre_visitas ?: "Visita"
-                                if (!nombreActual.contains("(Plan Eliminado)")) {
-                                    planHuerfano.copy(nombre_visitas = "$nombreActual (Plan Eliminado)")
-                                } else {
-                                    planHuerfano
+                                val planesRescatados = listaAntigua.filter { planAntiguo ->
+                                    listaApi.none { it.id == planAntiguo.id } && idsPlanesConOffline.contains(planAntiguo.id.toString())
+                                }.map { planHuerfano ->
+                                    val nombreActual = planHuerfano.nombre_visitas ?: "Visita"
+                                    if (!nombreActual.contains("(Plan Eliminado)")) {
+                                        planHuerfano.copy(nombre_visitas = "$nombreActual (Plan Eliminado)")
+                                    } else {
+                                        planHuerfano
+                                    }
                                 }
-                            }
 
-                            listaVisitas = listaApi + planesRescatados
-                            sharedPrefCache.edit().putString("planes_offline", gson.toJson(listaVisitas)).apply()
+                                listaVisitas = listaApi + planesRescatados
+                                sharedPrefCache.edit().putString("planes_offline", gson.toJson(listaVisitas)).apply()
+                            }
+                        } else if (response.code() == 401) {
+                            sessionManager.limpiarSesion()
+                            navController.navigate("login_screen") {
+                                popUpTo(navController.graph.id) { inclusive = true }
+                            }
                         }
-                    } else if (response.code() == 401) {
-                        sessionManager.limpiarSesion()
-                        navController.navigate("login_screen") {
-                            popUpTo(navController.graph.id) { inclusive = true }
-                        }
+                    } catch (e: Exception) {
+                        e.printStackTrace()
+                    } finally {
+                        isLoading = false
                     }
-                } catch (e: Exception) {
-                    e.printStackTrace()
-                } finally {
-                    isLoading = false
                 }
             }
         }
     }
 
-    val pullRefreshState = rememberPullRefreshState(refreshing = isLoading, onRefresh = { cargarVisitas() })
+    val pullRefreshState = rememberPullRefreshState(
+        refreshing = isLoading,
+        onRefresh = {
+            actualizarPendientes()
+            if (!isOnline) {
+                Toast.makeText(context, "No puedes actualizar sin conexión a internet.", Toast.LENGTH_SHORT).show()
+            } else if (cantidadPendientesOffline > 0) {
+                Toast.makeText(context, "Sincronizando datos pendientes. Espera un momento.", Toast.LENGTH_SHORT).show()
+            } else {
+                cargarVisitas()
+            }
+        }
+    )
 
     LaunchedEffect(Unit) {
         val jsonGuardado = sharedPrefCache.getString("planes_offline", null)
@@ -342,8 +368,7 @@ fun PantallaVisitas(navController: NavController, token: String) {
                 sharedPrefCache.edit().remove("planes_offline").apply()
             }
         }
-        val pendientes = visitaDao.obtenerEvidenciasPendientes()
-        cantidadPendientesOffline = pendientes.size
+        actualizarPendientes()
     }
 
     LaunchedEffect(token) {
@@ -358,14 +383,20 @@ fun PantallaVisitas(navController: NavController, token: String) {
                 isGpsEnabled = checkGpsStatus(context)
                 isAutoTimeEnabled = checkAutoTimeEnabled(context)
                 isAirplaneModeOn = checkAirplaneMode(context)
-                cargarVisitas()
+                actualizarPendientes()
+
+                if(isOnline && cantidadPendientesOffline == 0) {
+                    cargarVisitas()
+                }
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    val visitasActivas = listaVisitas.filter { esVisitaActiva(it.fecha_fin) }
+    val visitasActivas = listaVisitas.filter { visita ->
+        esPlanActivo(visita, sharedPrefEstados, sharedPrefCache)
+    }
 
     Box(modifier = Modifier.fillMaxSize().pullRefresh(pullRefreshState)) {
         Column(modifier = Modifier.fillMaxSize().padding(horizontal = 24.dp).verticalScroll(rememberScrollState())) {
@@ -435,16 +466,13 @@ fun PantallaVisitas(navController: NavController, token: String) {
             } else {
                 visitasActivas.forEach { visita ->
                     val estadoLocal = sharedPrefEstados.getString("visita_${visita.id}", "")
-                    val estaFinalizada = estadoLocal == "FINALIZADA" || estadoLocal == "COMPLETADO" || visita.estado?.uppercase(Locale.ROOT) == "FINALIZADA"
+                    val estaEnProceso = estadoLocal == "EN PROCESO" || estadoLocal == "PROCESO" || visita.estado?.uppercase(Locale.ROOT) == "EN PROCESO" || visita.estado?.uppercase(Locale.ROOT) == "PROCESO"
                     val isFutura = esVisitaFutura(visita.fecha_inicio)
 
                     val textoEstadoPlan: String
                     val colorEstadoPlan: Color
 
-                    if (estaFinalizada) {
-                        textoEstadoPlan = "FINALIZADA"
-                        colorEstadoPlan = Color(0xFF2E7D32)
-                    } else if (isFutura) {
+                    if (estaEnProceso) {
                         textoEstadoPlan = "EN PROCESO"
                         colorEstadoPlan = Color(0xFFF57C00)
                     } else {
@@ -459,7 +487,7 @@ fun PantallaVisitas(navController: NavController, token: String) {
                         colorBadge = colorEstadoPlan,
                         isExpired = false,
                         onClick = {
-                            if (isFutura && !estaFinalizada) {
+                            if (isFutura) {
                                 mostrarDialogoAlertaFecha = true
                             } else if (isSystemReady) {
                                 val idCodificado = visita.id.toString()
@@ -496,7 +524,7 @@ fun PantallaVisitas(navController: NavController, token: String) {
                         Text("Acceso Restringido", fontWeight = FontWeight.Bold, color = AsideFondo, fontSize = 20.sp)
                     }
                 },
-                text = { Text(text = "El plan aún no está dentro de la fecha, aún no puede realizar sus actividades.", color = GrisTexto, fontSize = 15.sp) },
+                text = { Text(text = "El plan aún no está dentro de la fecha programada. Aún no puede realizar sus actividades.", color = GrisTexto, fontSize = 15.sp) },
                 confirmButton = {
                     TextButton(
                         onClick = { mostrarDialogoAlertaFecha = false }
@@ -507,119 +535,6 @@ fun PantallaVisitas(navController: NavController, token: String) {
                 tonalElevation = 8.dp
             )
         }
-    }
-}
-
-@OptIn(ExperimentalMaterialApi::class)
-@Composable
-fun PantallaHistorialVisitas(token: String) {
-    val context = LocalContext.current
-    val sharedPrefCache = context.getSharedPreferences("CacheVisitas", Context.MODE_PRIVATE)
-    val gson = remember { Gson() }
-    val coroutineScope = rememberCoroutineScope()
-
-    var listaVisitas by remember { mutableStateOf<List<Visita>>(emptyList()) }
-    var isLoading by remember { mutableStateOf(false) }
-
-    val cargarHistorial = {
-        coroutineScope.launch {
-            if (token.isNotEmpty()) {
-                isLoading = true
-                try {
-                    val response = RetrofitClient.apiService.getVisitas("Bearer $token")
-                    if (response.isSuccessful && response.body() != null) {
-                        var rawString = response.body()!!.string().trim()
-
-                        if (rawString.startsWith("\"") && rawString.endsWith("\"")) {
-                            rawString = try {
-                                gson.fromJson(rawString, String::class.java).trim()
-                            } catch (e: Exception) {
-                                rawString.substring(1, rawString.length - 1).replace("\\\"", "\"")
-                            }
-                        }
-
-                        if (rawString.startsWith("[")) {
-                            val type = object : TypeToken<List<Visita>>() {}.type
-                            val listaApi: List<Visita> = gson.fromJson(rawString, type)
-                            listaVisitas = listaApi
-                        }
-                    }
-                } catch (e: Exception) {
-                    e.printStackTrace()
-                } finally {
-                    isLoading = false
-                }
-            }
-        }
-    }
-
-    val pullRefreshState = rememberPullRefreshState(refreshing = isLoading, onRefresh = { cargarHistorial() })
-
-    LaunchedEffect(Unit) {
-        val jsonGuardado = sharedPrefCache.getString("planes_offline", null)
-        if (!jsonGuardado.isNullOrEmpty() && jsonGuardado != "null") {
-            try {
-                val type = object : TypeToken<List<Visita>>() {}.type
-                val datosCacheados: List<Visita>? = gson.fromJson(jsonGuardado, type)
-                if (datosCacheados != null) {
-                    listaVisitas = datosCacheados
-                }
-            } catch (e: Exception) {}
-        }
-    }
-
-    LaunchedEffect(token) {
-        if (token.isNotEmpty() && listaVisitas.isEmpty()) {
-            cargarHistorial()
-        }
-    }
-
-    val visitasHistorial = listaVisitas.filter { visita ->
-        val fechaFinPasada = !esVisitaActiva(visita.fecha_fin) && !visita.fecha_fin.isNullOrBlank()
-        fechaFinPasada && !esVisitaExpirada(visita.fecha_fin)
-    }
-
-    Box(modifier = Modifier.fillMaxSize().pullRefresh(pullRefreshState)) {
-        Column(modifier = Modifier.fillMaxSize().padding(horizontal = 24.dp).verticalScroll(rememberScrollState())) {
-            Spacer(modifier = Modifier.height(32.dp))
-            Text(text = "Historial de Visitas", fontWeight = FontWeight.ExtraBold, fontSize = 26.sp, color = AsideFondo, letterSpacing = (-0.5).sp)
-            Text(text = "Desliza hacia abajo para cargar visitas finalizadas.", color = GrisTexto, fontSize = 14.sp, modifier = Modifier.padding(top = 6.dp, bottom = 28.dp))
-
-            if (isLoading && visitasHistorial.isEmpty()) {
-                Box(modifier = Modifier.fillMaxWidth().height(200.dp), contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator(color = AzulPrincipal, strokeWidth = 4.dp, modifier = Modifier.size(48.dp))
-                }
-            } else if (visitasHistorial.isEmpty()) {
-                Box(modifier = Modifier.fillMaxWidth().padding(top = 64.dp), contentAlignment = Alignment.Center) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Icon(Icons.Filled.History, contentDescription = null, tint = GrisTexto.copy(alpha = 0.4f), modifier = Modifier.size(64.dp))
-                        Spacer(modifier = Modifier.height(16.dp))
-                        Text(text = "Aún no tienes visitas en el historial.", textAlign = androidx.compose.ui.text.style.TextAlign.Center, color = GrisTexto, fontSize = 15.sp)
-                    }
-                }
-            } else {
-                visitasHistorial.forEach { visita ->
-                    VisitaCardPremium(
-                        nombrePlan = visita.nombre_visitas ?: "Sin Nombre",
-                        fecha = "Del ${visita.fecha_inicio ?: "-"} al ${visita.fecha_fin ?: "-"}",
-                        estado = "FINALIZADA",
-                        colorBadge = Color(0xFF2E7D32),
-                        isExpired = true,
-                        onClick = {}
-                    )
-                    Spacer(modifier = Modifier.height(20.dp))
-                }
-                Spacer(modifier = Modifier.height(40.dp))
-            }
-        }
-
-        PullRefreshIndicator(
-            refreshing = isLoading,
-            state = pullRefreshState,
-            modifier = Modifier.align(Alignment.TopCenter),
-            backgroundColor = Color.White,
-            contentColor = AzulPrincipal
-        )
     }
 }
 
@@ -686,10 +601,18 @@ fun DetailRowPremium(icon: ImageVector, text: String, isExpired: Boolean) {
     }
 }
 
+// 🔥 AQUÍ SE IMPLEMENTÓ EL CANDADO ANTI-DUPLICACIÓN 🔥
 fun iniciarSincronizacion(context: Context) {
     val constraints = Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()
     val syncRequest = OneTimeWorkRequestBuilder<SyncWorker>().setConstraints(constraints).build()
-    WorkManager.getInstance(context).enqueue(syncRequest)
+
+    // ExistingWorkPolicy.KEEP asegura que si el trabajador ya está activo (subiendo fotos),
+    // ignorará los nuevos intentos causados por parpadeos del internet.
+    WorkManager.getInstance(context).enqueueUniqueWork(
+        "SincronizacionEvidenciasUnica",
+        ExistingWorkPolicy.KEEP,
+        syncRequest
+    )
 }
 
 @Composable
@@ -967,6 +890,60 @@ fun esVisitaActiva(fechaFin: String?): Boolean {
     } catch (e: Exception) {
         true
     }
+}
+
+fun getFechaStatusLocal(fechaStr: String?): String {
+    if (fechaStr.isNullOrBlank()) return "FUTURA"
+    return try {
+        val formatStr = if (fechaStr.contains("/")) "dd/MM/yyyy" else "yyyy-MM-dd"
+        val sdf = SimpleDateFormat(formatStr, Locale.getDefault())
+        val dateLugar = sdf.parse(fechaStr) ?: return "FUTURA"
+
+        val sdfHoy = SimpleDateFormat("yyyy-MM-dd", Locale.getDefault())
+        val dateHoy = sdfHoy.parse(sdfHoy.format(Date())) ?: return "FUTURA"
+
+        when {
+            dateLugar.before(dateHoy) -> "PASADA"
+            dateLugar.after(dateHoy) -> "FUTURA"
+            else -> "HOY"
+        }
+    } catch (e: Exception) {
+        "FUTURA"
+    }
+}
+
+fun esPlanActivo(visita: Visita, sharedPrefEstados: android.content.SharedPreferences, sharedPrefCache: android.content.SharedPreferences): Boolean {
+    val estadoLocal = sharedPrefEstados.getString("visita_${visita.id}", "")
+    val estadoBackend = visita.estado?.uppercase(Locale.ROOT) ?: ""
+    val estaFinalizada = estadoLocal == "FINALIZADO" || estadoLocal == "FINALIZADA" || estadoLocal == "COMPLETADO" ||
+            estadoBackend == "FINALIZADO" || estadoBackend == "FINALIZADA" || estadoBackend == "COMPLETADO"
+
+    if (estaFinalizada) return false
+
+    if (esVisitaActiva(visita.fecha_fin)) return true
+
+    val jsonDetalle = sharedPrefCache.getString("detalle_${visita.id}", null)
+    if (!jsonDetalle.isNullOrBlank()) {
+        try {
+            val type = object : com.google.gson.reflect.TypeToken<List<com.ugelaa.monitoreo.model.LugarVisita>>() {}.type
+            val lugares: List<com.ugelaa.monitoreo.model.LugarVisita>? = com.google.gson.Gson().fromJson(jsonDetalle, type)
+            if (lugares != null && lugares.isNotEmpty()) {
+                val hayLugarVigente = lugares.any { lugar ->
+                    val fechaLugarStatus = getFechaStatusLocal(lugar.fecha)
+                    val estadoLugarLocal = sharedPrefEstados.getString("visita_${visita.id}_lugar_${lugar.id}_estado_final", "")
+                    val estaLugarFinalizado = estadoLugarLocal == "CULMINADO" || estadoLugarLocal == "NO CULMINADO" ||
+                            lugar.estado?.uppercase(Locale.ROOT) == "CULMINADO" || lugar.estado?.uppercase(Locale.ROOT) == "COMPLETADO" || lugar.estado?.uppercase(Locale.ROOT) == "NO CULMINADO"
+
+                    (fechaLugarStatus == "HOY" || fechaLugarStatus == "FUTURA") && !estaLugarFinalizado
+                }
+                if (hayLugarVigente) return true
+            }
+        } catch (e: Exception) {
+            // Ignorar error
+        }
+    }
+
+    return false
 }
 
 fun esVisitaFutura(fechaInicio: String?): Boolean {

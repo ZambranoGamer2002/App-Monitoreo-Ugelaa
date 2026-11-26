@@ -6,6 +6,9 @@ data class LugarVisita(
     val lugar_gps: String?,
     val latitud: String?,
     val longitud: String?,
-    val fecha: String,
-    var estado: String?
+    var fecha: String,
+    var estado: String?,
+    var fecha_interrupcion: String? = null,
+    var observacion_visita_fecha: String? = null,
+    var observacion_visita_estado: String? = null
 )

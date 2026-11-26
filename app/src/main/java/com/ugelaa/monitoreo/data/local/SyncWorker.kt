@@ -56,8 +56,11 @@ class SyncWorker(
                     latitud = evidencia.latitud.toRequestBody("text/plain".toMediaTypeOrNull()),
                     longitud = evidencia.longitud.toRequestBody("text/plain".toMediaTypeOrNull()),
                     precisionGps = evidencia.precisionGps.toRequestBody("text/plain".toMediaTypeOrNull()),
-                    observacion = evidencia.observacion.toRequestBody("text/plain".toMediaTypeOrNull()), // GPS / Red
-                    observacionVisita = evidencia.observacionVisita.toRequestBody("text/plain".toMediaTypeOrNull()), // Observación del docente
+                    observacion = evidencia.observacion.toRequestBody("text/plain".toMediaTypeOrNull()),
+                    observacionVisita = evidencia.observacionVisita.toRequestBody("text/plain".toMediaTypeOrNull()),
+                    conexion = evidencia.conexion.toRequestBody("text/plain".toMediaTypeOrNull()),
+                    rango = evidencia.rango.toRequestBody("text/plain".toMediaTypeOrNull()),
+                    destino = evidencia.destino.toRequestBody("text/plain".toMediaTypeOrNull()),
                     foto = MultipartBody.Part.createFormData("foto", file.name, file.asRequestBody("image/jpeg".toMediaTypeOrNull()))
                 )
 
